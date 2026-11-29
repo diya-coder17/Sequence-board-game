@@ -67,3 +67,54 @@ describe('accounts and head-to-head stats', () => {
     expect(bobStats[0]).toMatchObject({ opponent: 'Ann', games: 3, wins: 1, losses: 2 });
   });
 });
+
+describe('password recovery and pause', () => {
+  it('recovers an account with the recovery key and invalidates old sessions', async () => {
+    const store = new FileStore(mkdtempSync(`${tmpdir()}/seq-`));
+    await store.init();
+    const auth = new AuthService(store);
+    const reg = await auth.register('Cara', 'password1');
+    expect(reg.recoveryKey).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    await expect(auth.resetPassword('Cara', 'AAAA-AAAA-AAAA-AAAA', 'newpass99')).rejects.toThrow(/recovery key/);
+    const reset = await auth.resetPassword('cara', reg.recoveryKey.toLowerCase().replace(/-/g, ' '), 'newpass99');
+    expect(reset.user.id).toBe(reg.user.id);
+    expect(await auth.resume(reg.session)).toBeNull(); // old device signed out
+    expect(await auth.resume(reset.session)).toEqual(reg.user);
+    await expect(auth.login('Cara', 'password1')).rejects.toThrow(/Wrong/);
+    expect((await auth.login('Cara', 'newpass99')).user.id).toBe(reg.user.id);
+    const fresh = await auth.regenerateRecoveryKey(reg.user.id);
+    await expect(auth.resetPassword('Cara', reg.recoveryKey, 'x1234567')).rejects.toThrow();
+    await expect(auth.resetPassword('Cara', fresh, 'x1234567')).resolves.toBeTruthy();
+  });
+
+  it('pauses and resumes without losing turn time, and blocks moves while paused', () => {
+    const m = new RoomManager();
+    const room = m.createRoom('a', 'Ann', 2, 2, true, '', { turnSeconds: 30 });
+    m.joinRoom('b', 'Bob', room.code);
+    m.startGame('a', 5);
+    const start = room.game!.turnStartedAt;
+    expect(m.pause('a', 'manual', start + 10_000)?.paused).toMatchObject({ by: 'Ann', reason: 'manual' });
+    expect(m.pause('b', 'manual')).toBeNull(); // already paused
+    expect(() => m.applyAction('a', { type: 'DEAD_CARD', playerId: 0, card: room.game!.players[0].hand[0] })).toThrow(/paused/);
+    expect(m.autoPlay(room.code, start + 60_000)).toBeNull(); // timer frozen
+    expect(m.roomInfo(room, 'a').paused).not.toBeNull();
+    m.resume('b', start + 25_000);
+    expect(room.paused).toBeNull();
+    expect(room.game!.turnStartedAt).toBe(start + 15_000); // 15s of pause added back
+  });
+
+  it('auto-pauses on disconnect and resumes when everyone is back', () => {
+    const m = new RoomManager();
+    const room = m.createRoom('a', 'Ann', 2, 2);
+    m.joinRoom('b', 'Bob', room.code);
+    m.startGame('a', 5);
+    m.setConnected('b', false);
+    expect(m.pause('b', 'disconnect')?.paused?.reason).toBe('disconnect');
+    expect(m.resumeIfReady(room.code)).toBeNull(); // Bob still away
+    m.setConnected('b', true);
+    expect(m.resumeIfReady(room.code)?.paused).toBeNull();
+    // a manual pause is not lifted by reconnects
+    m.pause('a', 'manual');
+    expect(m.resumeIfReady(room.code)).toBeNull();
+  });
+});

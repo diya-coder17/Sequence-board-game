@@ -29,6 +29,8 @@ export function useLocalGame(configs: PlayerConfig[], options: GameOptions = {})
   // handlers that hand a turn to a human: the AI's move, the pass-the-device acknowledgement,
   // the timer's auto-play, and a rematch.
   const [turnStartedLocal, setTurnStartedLocal] = useState(() => Date.now());
+  const [pausedAt, setPausedAt] = useState<number | null>(null);
+  const paused = pausedAt !== null;
   const prevSeqCount = useRef(0);
   const eventId = useRef(0);
 
@@ -83,7 +85,7 @@ export function useLocalGame(configs: PlayerConfig[], options: GameOptions = {})
   }, []);
 
   useEffect(() => {
-    if (state.winner !== null || !current.isAI) return;
+    if (state.winner !== null || !current.isAI || paused) return;
     const t = setTimeout(() => {
       setState((prev) => {
         const move = chooseAIMove(prev);
@@ -93,15 +95,16 @@ export function useLocalGame(configs: PlayerConfig[], options: GameOptions = {})
       setTurnStartedLocal(Date.now());
     }, AI_DELAY_MS);
     return () => clearTimeout(t);
-  }, [state.currentPlayer, state.turn, state.winner, current.isAI]);
+  }, [state.currentPlayer, state.turn, state.winner, current.isAI, paused]);
 
-  const canAct = isHumanTurn && !needsHandoff;
+  const canAct = isHumanTurn && !needsHandoff && !paused;
   const sel = useSelection(state, current.id, canAct, dispatch);
 
 
   // Turn timer: when a human runs out of time, play a sensible move for them (or pass).
   useEffect(() => {
     if (!canAct || state.turnSeconds <= 0) return;
+    const remaining = Math.max(0, state.turnSeconds * 1000 - (Date.now() - turnStartedLocal));
     const t = setTimeout(() => {
       setState((prev) => {
         if (prev.winner !== null || prev.currentPlayer !== current.id) return prev;
@@ -112,9 +115,17 @@ export function useLocalGame(configs: PlayerConfig[], options: GameOptions = {})
       });
       setEvent({ id: ++eventId.current, kind: 'timeout', message: `${current.name} ran out of time — a move was played automatically.` });
       setTurnStartedLocal(Date.now());
-    }, state.turnSeconds * 1000);
+    }, remaining);
     return () => clearTimeout(t);
-  }, [canAct, state.turnSeconds, state.turn, current.id, current.name]);
+  }, [canAct, state.turnSeconds, state.turn, current.id, current.name, turnStartedLocal]);
+
+  const pause = useCallback(() => setPausedAt((p) => p ?? Date.now()), []);
+  const resume = useCallback(() => {
+    setPausedAt((p) => {
+      if (p !== null) setTurnStartedLocal((t) => t + (Date.now() - p)); // give the paused time back
+      return null;
+    });
+  }, []);
 
   const pass = useCallback(() => {
     setState((prev) => {
@@ -131,6 +142,7 @@ export function useLocalGame(configs: PlayerConfig[], options: GameOptions = {})
     setTurnStartedLocal(Date.now());
   }, [current.id]);
   const rematch = useCallback(() => {
+    setPausedAt(null);
     setState(createGame(configs, Date.now(), options));
     setTurnStartedLocal(Date.now());
     setHandoffAck(0);
@@ -145,7 +157,11 @@ export function useLocalGame(configs: PlayerConfig[], options: GameOptions = {})
     viewerId,
     canAct,
     turnStartedLocal,
-    waitingText: current.isAI && state.winner === null ? `${current.name} is thinking…` : null,
+    paused: paused ? { by: 'You', reason: 'manual', since: pausedAt } : null,
+    canPause: state.winner === null,
+    pause,
+    resume,
+    waitingText: paused && state.winner === null ? 'Game paused.' : current.isAI && state.winner === null ? `${current.name} is thinking…` : null,
     needsHandoff,
     banner,
     event,

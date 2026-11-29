@@ -22,6 +22,7 @@ const EVENT_TITLE: Record<string, string> = {
   info: 'Update',
   warning: 'Heads up',
   timeout: 'Time\'s up',
+  pause: 'Pause',
 };
 
 export function GameScreen({ g, onExit }: Props) {
@@ -81,6 +82,11 @@ export function GameScreen({ g, onExit }: Props) {
             </span>
           )}
           <span className="pill">Turn {state.turn}</span>
+          {g.canPause && (
+            <button className="btn btn-ghost btn-sm" onClick={g.paused ? g.resume : g.pause} aria-pressed={!!g.paused} title={g.paused ? 'Resume game' : 'Pause game'}>
+              {g.paused ? '▶ Resume' : '⏸ Pause'}
+            </button>
+          )}
           <button className="btn btn-ghost btn-sm" onClick={() => setMuted(!muted)} aria-pressed={muted} title={muted ? 'Unmute sounds' : 'Mute sounds'} aria-label={muted ? 'Unmute sounds' : 'Mute sounds'}>
             {muted ? '🔇' : '🔊'}
           </button>
@@ -112,7 +118,7 @@ export function GameScreen({ g, onExit }: Props) {
           <div className="who">
             {current && <span className={`chip ${state.teamColors[current.team]} inline-chip`} />}
             {state.turnSeconds > 0 && state.winner === null && current && (
-              <TurnTimer seconds={state.turnSeconds} startedAt={g.turnStartedLocal} active={!g.needsHandoff} />
+              <TurnTimer seconds={state.turnSeconds} startedAt={g.turnStartedLocal} active={!g.needsHandoff && !g.paused} />
             )}
             {current?.name}
             {current?.isAI && <span className="pill tiny">AI</span>}
@@ -189,7 +195,7 @@ export function GameScreen({ g, onExit }: Props) {
             transition={{ type: 'spring', stiffness: 320, damping: 26 }}
           >
             <span className="event-icon">
-              {g.event.kind === 'wild' ? '🃏' : g.event.kind === 'remove' ? '✂️' : g.event.kind === 'sequence' ? '⭐' : g.event.kind === 'timeout' ? '⏰' : 'ℹ️'}
+              {g.event.kind === 'wild' ? '🃏' : g.event.kind === 'remove' ? '✂️' : g.event.kind === 'sequence' ? '⭐' : g.event.kind === 'timeout' ? '⏰' : g.event.kind === 'pause' ? '⏸' : 'ℹ️'}
             </span>
             <div>
               <div className="event-title">{EVENT_TITLE[g.event.kind]}</div>
@@ -200,6 +206,29 @@ export function GameScreen({ g, onExit }: Props) {
       </AnimatePresence>
 
       <AnimatePresence>
+        {g.paused && state.winner === null && (
+          <motion.div key="paused" className="overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <motion.div className="modal" initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 10, opacity: 0 }}>
+              <div className="pause-glyph" aria-hidden>
+                ⏸
+              </div>
+              <h2>Game paused</h2>
+              <p>
+                {g.paused.reason === 'disconnect'
+                  ? `${g.paused.by} lost connection. The game will continue automatically when they are back; the turn clock is frozen.`
+                  : `Paused by ${g.paused.by}. Nobody can move and the turn clock is frozen until someone resumes.`}
+              </p>
+              <div className="row">
+                <button className="btn btn-primary" onClick={g.resume} disabled={!g.canPause}>
+                  {g.paused.reason === 'disconnect' ? 'Resume without them' : 'Resume game'}
+                </button>
+                <button className="btn" onClick={onExit}>
+                  Quit
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
         {g.needsHandoff && current && <PassDeviceModal key="pass" player={current} color={state.teamColors[current.team]} onReady={g.acknowledgeHandoff} />}
         {state.winner !== null && !g.banner && (
           <GameOverModal

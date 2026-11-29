@@ -12,7 +12,7 @@ import { IllegalMoveError, cardLabel, BOARD_LAYOUT } from '../src/engine';
 import type { ClientMessage, PublicUser, ServerMessage } from '../src/net/protocol';
 import { AuthService } from './auth';
 import { RoomManager, type Outbound, type Room } from './rooms';
-import { createStore } from './store';
+import { createStore, storeIsPersistent } from './store';
 
 // SEQUENCE_PORT wins in development (Vite owns PORT there); hosts like Render set PORT in production.
 const PORT = Number(process.env.SEQUENCE_PORT ?? process.env.PORT ?? 3001);
@@ -37,7 +37,16 @@ function serveStatic(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://localhost');
   if (url.pathname === '/healthz') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, rooms: manager.rooms.size, online: onlineCount(), store: process.env.MONGODB_URI ? 'mongodb' : 'file' }));
+    res.end(
+      JSON.stringify({
+        ok: true,
+        rooms: manager.rooms.size,
+        online: onlineCount(),
+        store: process.env.MONGODB_URI ? 'mongodb' : 'file',
+        persistent: storeIsPersistent(),
+        warning: storeIsPersistent() ? undefined : 'No database configured: accounts and games are lost on every restart. Set MONGODB_URI.',
+      }),
+    );
     return;
   }
   if (!HAS_DIST) {
@@ -75,7 +84,7 @@ function send(token: string, message: ServerMessage) {
 function flush(out: Outbound[]) {
   for (const o of out) send(o.token, o.message);
 }
-type EventKind = 'info' | 'wild' | 'remove' | 'sequence' | 'warning' | 'timeout';
+type EventKind = 'info' | 'wild' | 'remove' | 'sequence' | 'warning' | 'timeout' | 'pause';
 function broadcastEvent(room: Room, kind: EventKind, message: string, except?: string) {
   for (const s of room.seats) if (s.token !== except) send(s.token, { type: 'event', kind, message });
 }
@@ -216,13 +225,29 @@ async function handle(client: Client, msg: ClientMessage) {
       return;
     }
     case 'register':
-    case 'login': {
-      const result = msg.type === 'register' ? await auth.register(msg.username, msg.password) : await auth.login(msg.username, msg.password);
+    case 'login':
+    case 'recover': {
+      let result: { user: PublicUser; session: string; recoveryKey?: string };
+      if (msg.type === 'register') result = await auth.register(msg.username, msg.password);
+      else if (msg.type === 'login') result = await auth.login(msg.username, msg.password);
+      else result = await auth.resetPassword(msg.username, msg.recoveryKey, msg.newPassword);
       client.user = result.user;
       client.name = result.user.username;
       persistClient(client);
-      send(token, { type: 'auth', user: result.user, session: result.session });
+      send(token, { type: 'auth', user: result.user, session: result.session, recoveryKey: result.recoveryKey });
+      if (msg.type === 'recover') send(token, { type: 'notice', message: 'Password changed. Other devices were signed out.' });
       await sendStats(client);
+      return;
+    }
+    case 'new_recovery_key': {
+      if (!client.user) throw new Error('Sign in first.');
+      send(token, { type: 'recovery_key', recoveryKey: await auth.regenerateRecoveryKey(client.user.id) });
+      return;
+    }
+    case 'change_password': {
+      if (!client.user) throw new Error('Sign in first.');
+      await auth.changePassword(client.user.id, msg.currentPassword, msg.newPassword);
+      send(token, { type: 'notice', message: 'Password changed.' });
       return;
     }
     case 'logout': {
@@ -292,6 +317,22 @@ async function handle(client: Client, msg: ClientMessage) {
       scheduleTurnTimer(room);
       return;
     }
+    case 'pause': {
+      const room = manager.pause(token, 'manual');
+      if (!room) return;
+      clearTurnTimer(room.code);
+      sync(room);
+      broadcastEvent(room, 'pause', `${client.name} paused the game.`, token);
+      return;
+    }
+    case 'resume': {
+      const room = manager.resume(token);
+      if (!room) return;
+      sync(room);
+      broadcastEvent(room, 'pause', `${client.name} resumed the game.`, token);
+      scheduleTurnTimer(room);
+      return;
+    }
     case 'rematch': {
       const { room, restarted } = manager.voteRematch(token);
       sync(room);
@@ -347,11 +388,15 @@ wss.on('connection', (ws) => {
           client.name = cleanName(msg.name) || client.name;
         }
         persistClient(client);
-        ws.send(JSON.stringify({ type: 'welcome', token: client.token, name: client.name, online: onlineCount(), user: client.user } satisfies ServerMessage));
+        ws.send(
+          JSON.stringify({ type: 'welcome', token: client.token, name: client.name, online: onlineCount(), user: client.user, persistent: storeIsPersistent() } satisfies ServerMessage),
+        );
         const room = manager.setConnected(client.token, true);
         if (room) {
+          const resumed = manager.resumeIfReady(room.code);
           sync(room);
           broadcastEvent(room, 'info', `${client.name} reconnected.`, client.token);
+          if (resumed) broadcastEvent(room, 'pause', 'Everyone is back — game resumed.');
           scheduleTurnTimer(room);
         } else {
           send(client.token, { type: 'left' });
@@ -373,8 +418,11 @@ wss.on('connection', (ws) => {
     manager.dequeue(client.token);
     const room = manager.setConnected(client.token, false);
     if (room) {
+      // A live game pauses automatically so nobody loses a turn while they reconnect.
+      const paused = manager.pause(client.token, 'disconnect');
+      if (paused) clearTurnTimer(room.code);
       sync(room);
-      broadcastEvent(room, 'warning', `${client.name} lost connection. Waiting for them to return…`, client.token);
+      broadcastEvent(room, 'warning', `${client.name} lost connection.${paused ? ' Game paused until they return.' : ''}`, client.token);
     }
   });
 });
@@ -414,6 +462,9 @@ async function main() {
   for (const c of savedClients) clients.set(c.token, { token: c.token, name: c.name, user: null, ws: null, alive: false });
   // Resolve stored user ids to names lazily on hello; rooms already carry names.
   for (const room of manager.rooms.values()) scheduleTurnTimer(room);
+  if (!storeIsPersistent()) {
+    console.warn('\n!!! WARNING: no MONGODB_URI set. Accounts and games will be LOST on every restart. See DEPLOY.md → Database.\n');
+  }
   http.listen(PORT, () => {
     console.log(
       `Sequence server listening on http://localhost:${PORT}  (WebSocket at /ws)${HAS_DIST ? ', serving dist/' : ''}; ` +

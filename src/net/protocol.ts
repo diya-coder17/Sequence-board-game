@@ -36,6 +36,14 @@ export interface RoomInfo {
   mySeat: number;
   /** Names of players who have asked for a rematch (finished games only). */
   rematchWanted: string[];
+  /** Set while the game is paused — manually by a player, or automatically when someone drops. */
+  paused: PauseInfo | null;
+}
+
+export interface PauseInfo {
+  by: string;
+  reason: 'manual' | 'disconnect';
+  since: number;
 }
 
 /**
@@ -47,12 +55,17 @@ export type ClientGameState = GameState & {
   handCounts: number[];
   drawCount: number;
   discardCount: number;
+  /** Milliseconds of the current turn already used, measured by the server when it sent this. */
+  turnElapsedMs: number;
 };
 
 export type ClientMessage =
   | { type: 'hello'; token: string | null; name: string; session: string | null }
   | { type: 'register'; username: string; password: string }
   | { type: 'login'; username: string; password: string }
+  | { type: 'recover'; username: string; recoveryKey: string; newPassword: string }
+  | { type: 'change_password'; currentPassword: string; newPassword: string }
+  | { type: 'new_recovery_key' }
   | { type: 'logout' }
   | { type: 'stats' }
   | { type: 'ping' }
@@ -66,18 +79,22 @@ export type ClientMessage =
   | { type: 'start_game' }
   | { type: 'action'; action: Action }
   | { type: 'pass' }
+  | { type: 'pause' }
+  | { type: 'resume' }
   | { type: 'rematch' };
 
 export type ServerMessage =
-  | { type: 'welcome'; token: string; name: string; online: number; user: PublicUser | null }
-  | { type: 'auth'; user: PublicUser | null; session: string | null; message?: string }
+  | { type: 'welcome'; token: string; name: string; online: number; user: PublicUser | null; persistent: boolean }
+  | { type: 'auth'; user: PublicUser | null; session: string | null; message?: string; recoveryKey?: string }
+  | { type: 'recovery_key'; recoveryKey: string }
+  | { type: 'notice'; message: string }
   | { type: 'stats'; entries: HeadToHead[] }
   | { type: 'pong' }
   | { type: 'room'; room: RoomInfo }
   | { type: 'state'; state: ClientGameState; mySeat: number }
   | { type: 'left' }
   | { type: 'queue'; searching: boolean; waiting: number }
-  | { type: 'event'; kind: 'info' | 'wild' | 'remove' | 'sequence' | 'warning' | 'timeout'; message: string }
+  | { type: 'event'; kind: 'info' | 'wild' | 'remove' | 'sequence' | 'warning' | 'timeout' | 'pause'; message: string }
   | { type: 'error'; message: string };
 
 export const ONLINE_PLAYER_COUNTS = [2, 3, 4, 6] as const;
@@ -86,8 +103,8 @@ export function roomPlayerConfigs(seats: SeatInfo[]): PlayerConfig[] {
   return seats.map((s) => ({ name: s.name, team: s.team, isAI: false }));
 }
 
-/** Strip hidden information for a given seat. */
-export function toClientState(state: GameState, seat: number): ClientGameState {
+/** Strip hidden information for a given seat. `now` is the server clock used to report elapsed turn time. */
+export function toClientState(state: GameState, seat: number, now = Date.now()): ClientGameState {
   return {
     ...state,
     players: state.players.map((p) => ({ ...p, hand: p.id === seat ? p.hand : [] })),
@@ -96,5 +113,6 @@ export function toClientState(state: GameState, seat: number): ClientGameState {
     handCounts: state.players.map((p) => p.hand.length),
     drawCount: state.drawPile.length,
     discardCount: state.discardPile.length,
+    turnElapsedMs: Math.max(0, now - state.turnStartedAt),
   };
 }

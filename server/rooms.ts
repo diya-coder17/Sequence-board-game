@@ -14,7 +14,7 @@ import {
   type GameOptions,
   type GameState,
 } from '../src/engine';
-import { roomPlayerConfigs, toClientState, type RoomInfo, type SeatInfo, type ServerMessage } from '../src/net/protocol';
+import { roomPlayerConfigs, toClientState, type PauseInfo, type RoomInfo, type SeatInfo, type ServerMessage } from '../src/net/protocol';
 
 export interface Seat extends SeatInfo {
   token: string;
@@ -34,6 +34,7 @@ export interface Room {
   game: GameState | null;
   createdAt: number;
   rematchVotes: Set<string>;
+  paused: PauseInfo | null;
 }
 
 export interface Outbound {
@@ -94,6 +95,7 @@ export class RoomManager {
       game: null,
       createdAt: Date.now(),
       rematchVotes: new Set(),
+      paused: null,
     };
     this.rooms.set(room.code, room);
     return room;
@@ -161,8 +163,38 @@ export class RoomManager {
     room.game = createGame(roomPlayerConfigs(room.seats), seed, room.options);
     room.status = 'playing';
     room.statsRecorded = false;
+    room.paused = null;
     room.rematchVotes.clear();
     return room;
+  }
+
+  // ---- Pause / resume -------------------------------------------------------
+
+  /** Pause a live game. Returns null when there was nothing to pause (already paused, not playing). */
+  pause(token: string, reason: PauseInfo['reason'], now = Date.now()): Room | null {
+    const room = this.roomOf(token);
+    const seat = room?.seats.find((s) => s.token === token);
+    if (!room || !seat || room.status !== 'playing' || room.paused) return null;
+    room.paused = { by: seat.name, reason, since: now };
+    return room;
+  }
+
+  /** Resume. The turn clock is shifted so no time is lost while paused. */
+  resume(token: string, now = Date.now()): Room | null {
+    const room = this.roomOf(token);
+    if (!room?.paused || !room.game) return null;
+    room.game = { ...room.game, turnStartedAt: room.game.turnStartedAt + (now - room.paused.since) };
+    room.paused = null;
+    return room;
+  }
+
+  /** After a reconnect: lift an automatic (disconnect) pause once everyone is back. */
+  resumeIfReady(code: string, now = Date.now()): Room | null {
+    const room = this.rooms.get(code);
+    if (!room?.paused || room.paused.reason !== 'disconnect') return null;
+    if (room.seats.some((s) => !s.connected)) return null;
+    const anyToken = room.seats[0].token;
+    return this.resume(anyToken, now);
   }
 
   /**
@@ -171,7 +203,7 @@ export class RoomManager {
    */
   autoPlay(code: string, now = Date.now()): { room: Room; playerName: string } | null {
     const room = this.rooms.get(code);
-    if (!room?.game || room.status !== 'playing' || !isTurnExpired(room.game, now)) return null;
+    if (!room?.game || room.status !== 'playing' || room.paused || !isTurnExpired(room.game, now)) return null;
     const seat = room.game.currentPlayer;
     const playerName = room.game.players[seat].name;
     const move = chooseAIMove(room.game);
@@ -183,6 +215,7 @@ export class RoomManager {
   applyAction(token: string, action: Action): Room {
     const room = this.roomOf(token);
     if (!room?.game) throw new IllegalMoveError('No game in progress.');
+    if (room.paused) throw new IllegalMoveError('The game is paused.');
     const seat = room.seats.findIndex((s) => s.token === token);
     if (action.playerId !== seat) throw new IllegalMoveError('You can only play your own cards.');
     room.game = applyAction(room.game, action);
@@ -193,6 +226,7 @@ export class RoomManager {
   pass(token: string): Room {
     const room = this.roomOf(token);
     if (!room?.game) throw new IllegalMoveError('No game in progress.');
+    if (room.paused) throw new IllegalMoveError('The game is paused.');
     const seat = room.seats.findIndex((s) => s.token === token);
     if (hasAnyMove(room.game, seat)) throw new IllegalMoveError('You still have a legal move.');
     room.game = forcePass(room.game, seat);
@@ -209,6 +243,7 @@ export class RoomManager {
       room.game = createGame(roomPlayerConfigs(room.seats), seed, room.options);
       room.status = 'playing';
       room.statsRecorded = false;
+      room.paused = null;
       room.rematchVotes.clear();
       return { room, restarted: true };
     }
@@ -248,6 +283,7 @@ export class RoomManager {
       isPrivate: room.isPrivate,
       mySeat: room.seats.findIndex((s) => s.token === token),
       rematchWanted: room.seats.filter((s) => room.rematchVotes.has(s.token)).map((s) => s.name),
+      paused: room.paused,
     };
   }
 
@@ -264,7 +300,7 @@ export class RoomManager {
     for (const raw of rooms) {
       const r = raw as Room & { rematchVotes: string[] | Set<string> };
       if (!r?.code || !Array.isArray(r.seats)) continue;
-      this.rooms.set(r.code, { ...r, statsRecorded: r.statsRecorded ?? false, rematchVotes: new Set(r.rematchVotes ?? []) });
+      this.rooms.set(r.code, { ...r, statsRecorded: r.statsRecorded ?? false, paused: r.paused ?? null, rematchVotes: new Set(r.rematchVotes ?? []) });
       n++;
     }
     return n;
@@ -277,7 +313,9 @@ export class RoomManager {
       out.push({ token: seat.token, message: { type: 'room', room: this.roomInfo(room, seat.token) } });
       if (room.game) {
         const mySeat = room.seats.indexOf(seat);
-        out.push({ token: seat.token, message: { type: 'state', state: toClientState(room.game, mySeat), mySeat } });
+        // While paused, elapsed time is frozen at the moment of pausing.
+        const clock = room.paused ? room.paused.since : Date.now();
+        out.push({ token: seat.token, message: { type: 'state', state: toClientState(room.game, mySeat, clock), mySeat } });
       }
     }
     return out;

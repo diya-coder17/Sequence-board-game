@@ -122,14 +122,20 @@ The last move is marked with a gold ripple on the placed chip (purple for a wild
 
 - Playing works as a guest. **Sign in** (username + password) to keep a record against each opponent:
   games played, won and lost, shown in the lobby and on the game-over screen.
+- On sign-up you receive a **recovery key** (shown once). "Forgot password" takes username + recovery key and
+  sets a new password, signing out every other device. Signed-in players can change their password or
+  generate a new recovery key under **Security**.
+- Any player can **pause** a live game; nobody can move and the turn clock is frozen until someone resumes.
+  A game pauses **automatically** when a player loses connection and resumes when everyone is back.
 - Games are saved on the server after every move. A refresh, a dropped Wi-Fi connection, or even a server
   restart brings you back into the same game; opponents see an "Offline" badge until you return.
 - Heartbeats every 20 seconds detect dead connections and reconnect automatically.
 - After a game, **Rematch** asks everyone in the room; when all accept, a new game starts in the same room.
 
 Storage: set `MONGODB_URI` (and optionally `MONGODB_DB`) to use MongoDB; without it a JSON file under
-`DATA_DIR` (default `./data`) is used. On hosts with an ephemeral disk you need MongoDB for games and
-accounts to survive restarts.
+`DATA_DIR` (default `./data`) is used. **On hosts with an ephemeral disk (Render free tier) you must set
+`MONGODB_URI`**, otherwise accounts and games are wiped on every restart. The server logs a warning at
+start-up, `/healthz` reports `"persistent": false`, and the sign-in panel shows a notice until it is set.
 
 ### Jack announcements
 

@@ -1,5 +1,5 @@
 import type { CardCode, LegalTarget, Pos } from '../../engine';
-import type { ClientGameState, HeadToHead, SeatInfo } from '../../net/protocol';
+import type { ClientGameState, HeadToHead, PauseInfo, SeatInfo } from '../../net/protocol';
 import type { GameEvent } from '../moveText';
 
 /** Everything GameScreen needs, regardless of whether the game runs locally or on a server. */
@@ -26,6 +26,12 @@ export interface GameController {
   roomName?: string;
   /** Local clock reading when the current turn became actionable (drives the countdown). */
   turnStartedLocal: number;
+  /** Set while the game is paused. */
+  paused: PauseInfo | null;
+  /** Whether the viewer may pause / resume right now. */
+  canPause: boolean;
+  pause: () => void;
+  resume: () => void;
 
   selectedCard: CardCode | null;
   hoverCard: CardCode | null;

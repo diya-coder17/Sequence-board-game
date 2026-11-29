@@ -24,6 +24,8 @@ export interface UserRecord {
   username: string; // display form
   usernameLower: string;
   passwordHash: string; // scrypt: salt:hash (hex)
+  /** scrypt hash of the recovery key shown once at sign-up (used for "forgot password"). */
+  recoveryHash?: string;
   createdAt: number;
 }
 export interface SessionRecord {
@@ -51,9 +53,11 @@ export interface Store {
   findUserByName(usernameLower: string): Promise<UserRecord | null>;
   findUserById(id: string): Promise<UserRecord | null>;
   createUser(user: UserRecord): Promise<void>;
+  updateUser(user: UserRecord): Promise<void>;
   createSession(session: SessionRecord): Promise<void>;
   findSession(token: string): Promise<SessionRecord | null>;
   deleteSession(token: string): Promise<void>;
+  deleteSessionsForUser(userId: string): Promise<void>;
   getPairStats(key: string): Promise<PairStats | null>;
   savePairStats(stats: PairStats): Promise<void>;
   listPairStatsFor(userId: string): Promise<PairStats[]>;
@@ -134,6 +138,10 @@ export class FileStore implements Store {
     this.data.users[user.id] = user;
     this.schedule();
   }
+  async updateUser(user: UserRecord) {
+    this.data.users[user.id] = user;
+    this.schedule();
+  }
   async createSession(session: SessionRecord) {
     this.data.sessions[session.token] = session;
     this.schedule();
@@ -143,6 +151,10 @@ export class FileStore implements Store {
   }
   async deleteSession(token: string) {
     delete this.data.sessions[token];
+    this.schedule();
+  }
+  async deleteSessionsForUser(userId: string) {
+    for (const [t, s] of Object.entries(this.data.sessions)) if (s.userId === userId) delete this.data.sessions[t];
     this.schedule();
   }
   async getPairStats(key: string) {
@@ -220,6 +232,9 @@ export class MongoStore implements Store {
   async createUser(user: UserRecord) {
     await this.users.insertOne({ ...user });
   }
+  async updateUser(user: UserRecord) {
+    await this.users.replaceOne({ id: user.id }, user, { upsert: true });
+  }
   async createSession(session: SessionRecord) {
     await this.sessions.insertOne({ ...session });
   }
@@ -228,6 +243,9 @@ export class MongoStore implements Store {
   }
   async deleteSession(token: string) {
     await this.sessions.deleteOne({ token });
+  }
+  async deleteSessionsForUser(userId: string) {
+    await this.sessions.deleteMany({ userId });
   }
   async getPairStats(key: string) {
     return this.pairs.findOne({ key }, { projection: { _id: 0 } });
@@ -246,4 +264,9 @@ export class MongoStore implements Store {
 export function createStore(): Store {
   const uri = process.env.MONGODB_URI;
   return uri ? new MongoStore(uri) : new FileStore();
+}
+
+/** True when data will survive a restart of this process (a database, or a persistent disk opted in). */
+export function storeIsPersistent(): boolean {
+  return !!process.env.MONGODB_URI || process.env.PERSISTENT_DISK === '1' || process.env.NODE_ENV !== 'production';
 }

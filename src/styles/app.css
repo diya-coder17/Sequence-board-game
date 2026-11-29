@@ -497,3 +497,15 @@ h1, h2, h3 { font-family: var(--font-display); font-weight: 600; letter-spacing:
 @media (max-width: 760px) and (min-height: 700px) {
   .board-frame { --cell: min(calc((100vw - 58px) / 10), calc((100dvh - 320px) / 10), 60px); }
 }
+
+/* ---------- Account security / recovery ---------- */
+.warn-box { padding: 10px 12px; border-radius: 10px; background: rgba(224, 160, 48, 0.14); border: 1px solid rgba(224, 160, 48, 0.45); font-size: 13px; line-height: 1.5; }
+.warn-box code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: rgba(0,0,0,0.3); padding: 1px 5px; border-radius: 4px; }
+.key-box { padding: 14px; border-radius: 12px; background: rgba(216,180,106,0.12); border: 1px solid var(--gold-400); }
+.key-box p { margin: 8px 0 0; font-size: 13px; color: var(--text-dim); line-height: 1.5; }
+.recovery-key { font-family: ui-monospace, Menlo, monospace; font-size: 22px; letter-spacing: 0.12em; color: var(--gold-300); user-select: all; word-break: break-all; }
+.text-input.code-key { font-family: ui-monospace, Menlo, monospace; letter-spacing: 0.12em; text-transform: uppercase; }
+.security-box { display: flex; flex-direction: column; gap: 16px; padding: 12px; border-radius: 10px; background: rgba(0,0,0,0.25); border: 1px solid var(--border); }
+.notice-text { color: #8ee6a9; font-size: 13px; font-weight: 600; }
+.pause-glyph { font-size: 44px; line-height: 1; margin-bottom: 10px; color: var(--gold-300); }
+.event-callout.pause { border-left-color: #60a5fa; }

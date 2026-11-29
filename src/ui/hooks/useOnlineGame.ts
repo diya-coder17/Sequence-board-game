@@ -14,6 +14,15 @@ export interface OnlineSession {
   stats: HeadToHead[];
   authError: string | null;
   authBusy: boolean;
+  /** Shown once right after sign-up or after generating a new key. */
+  recoveryKey: string | null;
+  dismissRecoveryKey: () => void;
+  notice: string | null;
+  /** False when the server has no database: accounts there will not survive a restart. */
+  persistent: boolean;
+  recover: (username: string, recoveryKey: string, newPassword: string) => void;
+  changePassword: (currentPassword: string, newPassword: string) => void;
+  newRecoveryKey: () => void;
   room: RoomInfo | null;
   state: ClientGameState | null;
   searching: boolean;
@@ -45,6 +54,9 @@ export function useOnlineGame(): OnlineSession {
   const [stats, setStats] = useState<HeadToHead[]>([]);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+  const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [persistent, setPersistent] = useState(true);
   const [room, setRoom] = useState<RoomInfo | null>(null);
   const [state, setState] = useState<ClientGameState | null>(null);
   const [mySeat, setMySeat] = useState(-1);
@@ -65,6 +77,7 @@ export function useOnlineGame(): OnlineSession {
           setOnline(m.online);
           setNameState(m.name);
           setUser(m.user);
+          setPersistent(m.persistent);
           break;
         case 'auth':
           setAuthBusy(false);
@@ -72,6 +85,13 @@ export function useOnlineGame(): OnlineSession {
           if (m.user) setNameState(m.user.username);
           if (!m.user) setStats([]);
           if (m.message) setAuthError(m.message);
+          if (m.recoveryKey) setRecoveryKey(m.recoveryKey);
+          break;
+        case 'recovery_key':
+          setRecoveryKey(m.recoveryKey);
+          break;
+        case 'notice':
+          setNotice(m.message);
           break;
         case 'stats':
           setStats(m.entries);
@@ -82,10 +102,9 @@ export function useOnlineGame(): OnlineSession {
           if (m.room.status === 'waiting') setState(null);
           break;
         case 'state':
-          setState((prev) => {
-            if (!prev || prev.turn !== m.state.turn || prev.seed !== m.state.seed) setTurnStartedLocal(Date.now());
-            return m.state;
-          });
+          // Align the local countdown with the server's view of elapsed time (survives refresh, reconnect, pause).
+          setTurnStartedLocal(Date.now() - m.state.turnElapsedMs);
+          setState(m.state);
           setMySeat(m.mySeat);
           break;
         case 'left':
@@ -103,7 +122,7 @@ export function useOnlineGame(): OnlineSession {
           break;
         case 'error':
           setAuthBusy(false);
-          if (/username|password|taken|sign in/i.test(m.message)) setAuthError(m.message);
+          if (/username|password|taken|sign in|recovery key|account/i.test(m.message)) setAuthError(m.message);
           else setError(m.message);
           // The server lost track of us (restart / stale tab): ask for the current picture.
           if (/No game in progress|not in a room/i.test(m.message)) client.send({ type: 'resync' });
@@ -133,6 +152,12 @@ export function useOnlineGame(): OnlineSession {
   }, [error]);
 
   useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  useEffect(() => {
     if (!state) return;
     if (state.sequences.length > prevSeq.current) {
       setBanner(state.winner !== null ? (state.winner === state.players[mySeat]?.team ? 'VICTORY' : 'DEFEAT') : 'SEQUENCE!');
@@ -151,7 +176,8 @@ export function useOnlineGame(): OnlineSession {
   );
   const fallback = useMemo(() => emptyState(), []);
   const live = state ?? fallback;
-  const canAct = !!state && state.winner === null && state.currentPlayer === mySeat && status === 'open';
+  const paused = room?.paused ?? null;
+  const canAct = !!state && state.winner === null && state.currentPlayer === mySeat && status === 'open' && !paused;
   const sel = useSelection(live, Math.max(mySeat, 0), canAct, dispatch);
 
   const setName = useCallback(
@@ -173,7 +199,14 @@ export function useOnlineGame(): OnlineSession {
       state,
       viewerId: mySeat,
       canAct,
-      waitingText: state.winner === null && !canAct ? (status === 'open' ? `Waiting for ${current.name}…` : 'Reconnecting…') : null,
+      waitingText:
+        state.winner === null && !canAct
+          ? paused
+            ? 'Game paused.'
+            : status === 'open'
+              ? `Waiting for ${current.name}…`
+              : 'Reconnecting…'
+          : null,
       needsHandoff: false,
       banner,
       event,
@@ -185,6 +218,10 @@ export function useOnlineGame(): OnlineSession {
       roomName: room.name,
       seats: room.seats,
       turnStartedLocal,
+      paused,
+      canPause: state.winner === null && status === 'open' && room.status === 'playing',
+      pause: () => client.send({ type: 'pause' }),
+      resume: () => client.send({ type: 'resume' }),
       connection: status === 'open' ? undefined : status,
       headToHead: me?.id !== undefined ? headToHeadFor(stats, room, mySeat) : null,
       ...sel,
@@ -192,7 +229,7 @@ export function useOnlineGame(): OnlineSession {
       acknowledgeHandoff: () => {},
       rematch: () => client.send({ type: 'rematch' }),
     };
-  }, [state, room, mySeat, canAct, banner, event, error, status, sel, client, turnStartedLocal, stats]);
+  }, [state, room, mySeat, canAct, banner, event, error, status, sel, client, turnStartedLocal, stats, paused]);
 
   return {
     status,
@@ -202,6 +239,20 @@ export function useOnlineGame(): OnlineSession {
     stats,
     authError,
     authBusy,
+    recoveryKey,
+    dismissRecoveryKey: () => setRecoveryKey(null),
+    notice,
+    persistent,
+    recover: (username, key, newPassword) => {
+      setAuthError(null);
+      setAuthBusy(true);
+      if (!client.send({ type: 'recover', username, recoveryKey: key, newPassword })) setAuthBusy(false);
+    },
+    changePassword: (currentPassword, newPassword) => {
+      setAuthError(null);
+      client.send({ type: 'change_password', currentPassword, newPassword });
+    },
+    newRecoveryKey: () => client.send({ type: 'new_recovery_key' }),
     room,
     state,
     searching,
@@ -266,5 +317,6 @@ function emptyState(): ClientGameState {
     handCounts: [],
     drawCount: 0,
     discardCount: 0,
+    turnElapsedMs: 0,
   };
 }
