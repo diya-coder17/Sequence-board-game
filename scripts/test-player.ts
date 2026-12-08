@@ -3,7 +3,8 @@
  *   npx tsx scripts/test-player.ts host          -> creates a room, prints its code, starts when full
  *   npx tsx scripts/test-player.ts join <CODE>   -> joins your room and auto-plays (prefers wild Jacks)
  *   npx tsx scripts/test-player.ts quick         -> enters the quick-match queue
- *   USER=name:password ...                       -> signs in first (registers if new) so results are recorded
+ *   DECLINE=1 ...                                -> decline incoming challenges instead of accepting
+ *   USER_LOGIN=name:password ...                       -> signs in first (registers if new) so results are recorded
  *   NAME=Friend ...                              -> guest display name
  * Needs the game server running (npm run server or npm run dev:all), or set WS_URL for a deployed one.
  */
@@ -39,7 +40,13 @@ ws.on('message', (raw) => {
   if (m.type === 'error' && account && /taken/.test(m.message)) {
     ws.send(JSON.stringify({ type: 'login', username: account[0], password: account[1] }));
   }
-  if (m.type === 'stats') log('stats', JSON.stringify(m.entries.map((e: any) => `${e.opponent}:${e.wins}-${e.losses}/${e.games}`)));
+  if (m.type === 'stats') log('stats', JSON.stringify(m.entries.map((e: any) => `${e.opponent}:${e.wins}-${e.losses}/${e.games}${e.online ? '(online)' : ''}`)));
+  if (m.type === 'challenge_incoming') {
+    log('challenge from', m.challenge.from.username, JSON.stringify(m.challenge.options));
+    setTimeout(() => ws.send(JSON.stringify({ type: 'challenge_respond', id: m.challenge.id, accept: process.env.DECLINE !== '1' })), 1200);
+  }
+  if (m.type === 'challenge_status') log('challenge', m.status, m.opponent);
+  if (m.type === 'presence') log('presence', m.userId.slice(0, 8), m.online);
   if (m.type === 'room') {
     log('room', m.room.code, m.room.status, m.room.seats.map((s: any) => s.name + (s.connected ? '' : '(offline)')).join(','));
     if (mode === 'host' && m.room.status === 'waiting' && m.room.seats.length === m.room.playerCount && !started) {

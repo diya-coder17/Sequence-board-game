@@ -2,6 +2,8 @@ import { AnimatePresence, motion } from 'framer-motion';
 import type { ReactNode } from 'react';
 import type { Player, TeamColor } from '../../engine';
 import type { HeadToHead } from '../../net/protocol';
+import type { ChipGrid } from '../../engine';
+import { BoardThumb } from './BoardThumb';
 
 
 function Overlay({ children, onClose }: { children: ReactNode; onClose?: () => void }) {
@@ -55,8 +57,14 @@ export function GameOverModal({
   rematchWanted,
   rematchVoted,
   headToHead,
+  grid,
+  teamColors,
+  moveCount,
   onRematch,
   onNewGame,
+  onViewBoard,
+  onReplay,
+  onSavePicture,
 }: {
   winner: number;
   color: TeamColor;
@@ -66,8 +74,14 @@ export function GameOverModal({
   rematchWanted?: string[];
   rematchVoted?: boolean;
   headToHead?: HeadToHead[] | null;
+  grid: ChipGrid;
+  teamColors: TeamColor[];
+  moveCount: number;
   onRematch: () => void;
   onNewGame: () => void;
+  onViewBoard: () => void;
+  onReplay: () => void;
+  onSavePicture: () => void;
 }) {
   const names = players.filter((p) => p.team === winner).map((p) => p.name);
   const youWon = myTeam !== null && myTeam === winner;
@@ -86,6 +100,20 @@ export function GameOverModal({
         <p>
           {youLost ? `${names.join(' & ')} completed the required sequences first.` : `Congratulations ${names.join(' & ')} — the required sequences are complete.`}
         </p>
+        <div className="result-board">
+          <button className="thumb-btn" onClick={onViewBoard} title="Look at the final board">
+            <BoardThumb grid={grid} teamColors={teamColors} />
+            <span>View final board</span>
+          </button>
+          <div className="result-actions">
+            <button className="btn btn-sm" onClick={onReplay} disabled={moveCount === 0}>
+              ▶ Watch replay ({moveCount} moves)
+            </button>
+            <button className="btn btn-sm" onClick={onSavePicture}>
+              ⬇ Save picture
+            </button>
+          </div>
+        </div>
         {headToHead && headToHead.length > 0 && (
           <div className="h2h">
             {headToHead.map((h) => (

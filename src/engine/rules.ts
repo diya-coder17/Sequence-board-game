@@ -48,6 +48,19 @@ export interface LastMove {
   removedTeam?: number;
 }
 
+/** One entry per completed move, enough to replay the board without hidden information. */
+export interface MoveRecord {
+  playerId: number;
+  team: number;
+  card: CardCode;
+  pos: Pos;
+  kind: 'place' | 'remove';
+  wild: boolean;
+  sequencesMade: number;
+  /** For removals: whose chip was taken. */
+  removedTeam?: number;
+}
+
 export interface GameState {
   seed: number;
   players: Player[];
@@ -71,6 +84,8 @@ export interface GameState {
   winner: number | null; // team index
   turn: number;
   lastMove: LastMove | null;
+  /** Full move history (placements and removals) for replays. */
+  moves: MoveRecord[];
   log: string[];
 }
 
@@ -159,6 +174,7 @@ export function createGame(configs: PlayerConfig[], seed = Date.now(), options: 
     winner: null,
     turn: 1,
     lastMove: null,
+    moves: [],
     log: [
       `Game started. First to ${resolved.sequencesToWin} sequence${resolved.sequencesToWin > 1 ? 's' : ''} wins.` +
         (resolved.turnSeconds ? ` ${resolved.turnSeconds}s per turn.` : ''),
@@ -218,6 +234,7 @@ function cloneState(state: GameState): GameState {
     wildCells: state.wildCells.map((c) => ({ ...c })),
     drawPile: state.drawPile.slice(),
     discardPile: state.discardPile.slice(),
+    moves: (state.moves ?? []).slice(),
     log: state.log.slice(),
   };
 }
@@ -295,6 +312,7 @@ export function applyAction(prev: GameState, action: Action, now = Date.now()): 
         wild: isTwoEyedJack(action.card),
         sequencesMade: fresh.length,
       };
+      state.moves.push({ playerId: player.id, team: player.team, card: action.card, pos: { ...action.pos }, kind: 'place', wild: isTwoEyedJack(action.card), sequencesMade: fresh.length });
       drawCard(state, player);
       const teamSeqs = state.sequences.filter((s) => s.team === player.team).length;
       if (teamSeqs >= state.targetSequences) {
@@ -317,6 +335,7 @@ export function applyAction(prev: GameState, action: Action, now = Date.now()): 
       state.wildCells = state.wildCells.filter((p) => p.r !== action.pos.r || p.c !== action.pos.c);
       state.log.push(`${player.name} removed a chip with ${action.card} (one-eyed Jack).`);
       state.lastMove = { playerId: player.id, card: action.card, pos: action.pos, kind: 'remove', wild: false, sequencesMade: 0, removedTeam };
+      state.moves.push({ playerId: player.id, team: player.team, card: action.card, pos: { ...action.pos }, kind: 'remove', wild: false, sequencesMade: 0, removedTeam });
       drawCard(state, player);
       endTurn(state, now);
       return state;

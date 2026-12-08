@@ -176,6 +176,27 @@ describe('wild-jack visibility', () => {
   });
 });
 
+describe('move history and replay', () => {
+  it('records every move and can rebuild any frame', async () => {
+    const { replayFrame } = await import('../replay');
+    let g = giveHand(createGame(two, 1), 0, ['2S', '3S', '4S', '5S', '6S', '7S', '8S']);
+    const p = positionsFor('2S')[0];
+    g = applyAction(g, { type: 'PLACE', playerId: 0, card: '2S', pos: p });
+    g = giveHand(g, 1, ['JS', 'JD', '4S', '5S', '6S', '7S', '8S']);
+    g = applyAction(g, { type: 'REMOVE', playerId: 1, card: 'JS', pos: p });
+    g = giveHand(g, 0, ['JD', '3S', '4S', '5S', '6S', '7S', '8S']);
+    g = applyAction(g, { type: 'PLACE', playerId: 0, card: 'JD', pos: { r: 4, c: 4 } });
+    expect(g.moves.map((m) => m.kind)).toEqual(['place', 'remove', 'place']);
+    expect(g.moves[1].removedTeam).toBe(0);
+    expect(replayFrame(g.moves, 1).grid[p.r][p.c]).toBe(0);
+    expect(replayFrame(g.moves, 2).grid[p.r][p.c]).toBeNull();
+    const last = replayFrame(g.moves, 3);
+    expect(last.grid[4][4]).toBe(0);
+    expect(last.wildCells).toEqual([{ r: 4, c: 4 }]);
+    expect(replayFrame(g.moves, 0).grid.flat().every((x) => x === null)).toBe(true);
+  });
+});
+
 describe('dead cards', () => {
   it('detects a dead card and allows one exchange per turn', () => {
     let g = createGame(two, 1);

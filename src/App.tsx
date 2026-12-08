@@ -5,6 +5,7 @@ import { HomeScreen } from './ui/components/HomeScreen';
 import { OnlineLobby } from './ui/components/OnlineLobby';
 import { RoomScreen } from './ui/components/RoomScreen';
 import { SetupScreen } from './ui/components/SetupScreen';
+import { ChallengeModal } from './ui/components/ChallengeModal';
 import { useLocalGame } from './ui/hooks/useLocalGame';
 import { useOnlineGame } from './ui/hooks/useOnlineGame';
 
@@ -47,26 +48,42 @@ function Online({ initialCode, onExit }: { initialCode: string | null; onExit: (
     session.joinRoom(initialCode);
   }, [initialCode, session, room]);
 
+  const inLiveGame = !!room && room.status === 'playing';
+  const incoming = !inLiveGame && session.incomingChallenges[0];
+  const challengePrompt = incoming ? <ChallengeModal challenge={incoming} onRespond={(ok) => session.respondChallenge(incoming.id, ok)} /> : null;
+
   if (room && room.status !== 'waiting' && controller) {
     return (
-      <GameScreen
-        g={controller}
-        onExit={() => {
-          session.leaveRoom();
-        }}
-      />
+      <>
+        <GameScreen
+          g={controller}
+          onExit={() => {
+            session.leaveRoom();
+          }}
+        />
+        {challengePrompt}
+      </>
     );
   }
-  if (room) return <RoomScreen session={session} />;
+  if (room)
+    return (
+      <>
+        <RoomScreen session={session} />
+        {challengePrompt}
+      </>
+    );
   return (
-    <OnlineLobby
-      session={session}
-      initialCode={initialCode}
-      onBack={() => {
-        session.cancelQuickMatch();
-        onExit();
-      }}
-    />
+    <>
+      <OnlineLobby
+        session={session}
+        initialCode={initialCode}
+        onBack={() => {
+          session.cancelQuickMatch();
+          onExit();
+        }}
+      />
+      {challengePrompt}
+    </>
   );
 }
 

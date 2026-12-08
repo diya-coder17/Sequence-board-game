@@ -22,7 +22,19 @@ export interface HeadToHead {
   wins: number;
   losses: number;
   lastPlayedAt: number;
+  /** Whether that player is connected right now (so they can be challenged). */
+  online?: boolean;
 }
+
+export interface ChallengeInfo {
+  id: string;
+  from: PublicUser;
+  to: PublicUser;
+  options: Required<GameOptions>;
+  createdAt: number;
+  expiresAt: number;
+}
+export type ChallengeStatus = 'sent' | 'accepted' | 'declined' | 'cancelled' | 'expired' | 'unavailable';
 
 export interface RoomInfo {
   code: string;
@@ -81,12 +93,18 @@ export type ClientMessage =
   | { type: 'pass' }
   | { type: 'pause' }
   | { type: 'resume' }
+  | { type: 'challenge'; toUserId: string; options: GameOptions }
+  | { type: 'challenge_cancel' }
+  | { type: 'challenge_respond'; id: string; accept: boolean }
   | { type: 'rematch' };
 
 export type ServerMessage =
   | { type: 'welcome'; token: string; name: string; online: number; user: PublicUser | null; persistent: boolean }
   | { type: 'auth'; user: PublicUser | null; session: string | null; message?: string; recoveryKey?: string }
   | { type: 'recovery_key'; recoveryKey: string }
+  | { type: 'presence'; userId: string; online: boolean }
+  | { type: 'challenge_incoming'; challenge: ChallengeInfo }
+  | { type: 'challenge_status'; id: string; status: ChallengeStatus; opponent: string; message?: string }
   | { type: 'notice'; message: string }
   | { type: 'stats'; entries: HeadToHead[] }
   | { type: 'pong' }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Action, GameOptions } from '../../engine';
 import { GameClient, type ConnectionStatus } from '../../net/client';
-import type { ClientGameState, HeadToHead, PublicUser, RoomInfo } from '../../net/protocol';
+import type { ChallengeInfo, ClientGameState, HeadToHead, PublicUser, RoomInfo } from '../../net/protocol';
 import type { GameEvent } from '../moveText';
 import type { GameController } from './controller';
 import { useSelection } from './useSelection';
@@ -21,6 +21,13 @@ export interface OnlineSession {
   /** False when the server has no database: accounts there will not survive a restart. */
   persistent: boolean;
   recover: (username: string, recoveryKey: string, newPassword: string) => void;
+  /** Direct challenges between signed-in players. */
+  incomingChallenges: ChallengeInfo[];
+  outgoingChallenge: { id: string; opponent: string } | null;
+  challengeNotice: string | null;
+  challenge: (toUserId: string, options: GameOptions) => void;
+  cancelChallenge: () => void;
+  respondChallenge: (id: string, accept: boolean) => void;
   changePassword: (currentPassword: string, newPassword: string) => void;
   newRecoveryKey: () => void;
   room: RoomInfo | null;
@@ -57,6 +64,9 @@ export function useOnlineGame(): OnlineSession {
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [persistent, setPersistent] = useState(true);
+  const [incomingChallenges, setIncoming] = useState<ChallengeInfo[]>([]);
+  const [outgoingChallenge, setOutgoing] = useState<{ id: string; opponent: string } | null>(null);
+  const [challengeNotice, setChallengeNotice] = useState<string | null>(null);
   const [room, setRoom] = useState<RoomInfo | null>(null);
   const [state, setState] = useState<ClientGameState | null>(null);
   const [mySeat, setMySeat] = useState(-1);
@@ -93,6 +103,26 @@ export function useOnlineGame(): OnlineSession {
         case 'notice':
           setNotice(m.message);
           break;
+        case 'presence':
+          setStats((prev) => prev.map((s) => (s.opponentId === m.userId ? { ...s, online: m.online } : s)));
+          break;
+        case 'challenge_incoming':
+          setIncoming((prev) => (prev.some((c) => c.id === m.challenge.id) ? prev : [...prev, m.challenge]));
+          break;
+        case 'challenge_status': {
+          setIncoming((prev) => prev.filter((c) => c.id !== m.id));
+          if (m.status === 'sent') setOutgoing({ id: m.id, opponent: m.opponent });
+          else setOutgoing((prev) => (prev?.id === m.id ? null : prev));
+          const text: Record<string, string> = {
+            accepted: `${m.opponent} accepted — starting the game!`,
+            declined: `${m.opponent} declined the challenge.`,
+            cancelled: 'Challenge cancelled.',
+            expired: `${m.opponent} did not answer in time.`,
+            unavailable: m.message ?? `${m.opponent} is no longer available.`,
+          };
+          if (m.status !== 'sent') setChallengeNotice(text[m.status] ?? null);
+          break;
+        }
         case 'stats':
           setStats(m.entries);
           break;
@@ -150,6 +180,19 @@ export function useOnlineGame(): OnlineSession {
     const t = setTimeout(() => setError(null), 2600);
     return () => clearTimeout(t);
   }, [error]);
+
+  useEffect(() => {
+    if (!challengeNotice) return;
+    const t = setTimeout(() => setChallengeNotice(null), 5000);
+    return () => clearTimeout(t);
+  }, [challengeNotice]);
+
+  // Drop incoming challenges once they expire, even if no status message arrives.
+  useEffect(() => {
+    if (incomingChallenges.length === 0) return;
+    const id = setInterval(() => setIncoming((prev) => prev.filter((c) => c.expiresAt > Date.now())), 1000);
+    return () => clearInterval(id);
+  }, [incomingChallenges.length]);
 
   useEffect(() => {
     if (!notice) return;
@@ -253,6 +296,15 @@ export function useOnlineGame(): OnlineSession {
       client.send({ type: 'change_password', currentPassword, newPassword });
     },
     newRecoveryKey: () => client.send({ type: 'new_recovery_key' }),
+    incomingChallenges,
+    outgoingChallenge,
+    challengeNotice,
+    challenge: (toUserId, options) => client.send({ type: 'challenge', toUserId, options }),
+    cancelChallenge: () => client.send({ type: 'challenge_cancel' }),
+    respondChallenge: (id, accept) => {
+      setIncoming((prev) => prev.filter((c) => c.id !== id));
+      client.send({ type: 'challenge_respond', id, accept });
+    },
     room,
     state,
     searching,
@@ -313,6 +365,7 @@ function emptyState(): ClientGameState {
     winner: null,
     turn: 0,
     lastMove: null,
+    moves: [],
     log: [],
     handCounts: [],
     drawCount: 0,

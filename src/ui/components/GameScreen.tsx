@@ -8,6 +8,8 @@ import { Board } from './Board';
 import { Hand } from './Hand';
 import { GameOverModal, PassDeviceModal, RulesModal, SequenceBanner, Toast } from './Modals';
 import { Sidebar } from './Sidebar';
+import { ReplayViewer } from './ReplayViewer';
+import { downloadDataUrl, renderBoardPng } from '../boardImage';
 import { TurnTimer } from './TurnTimer';
 
 interface Props {
@@ -27,6 +29,12 @@ const EVENT_TITLE: Record<string, string> = {
 
 export function GameScreen({ g, onExit }: Props) {
   const [showRules, setShowRules] = useState(false);
+  // Result view is tagged with the game seed so a rematch starts back at the result modal.
+  const [resultState, setResultState] = useState<{ seed: number; view: 'modal' | 'board' | 'replay'; opens: number }>({ seed: -1, view: 'modal', opens: 0 });
+  const resultView = resultState.seed === g.state.seed ? resultState.view : 'modal';
+  // `opens` keys the replay viewer so reopening always starts from move 0.
+  const setResultView = (view: 'modal' | 'board' | 'replay') =>
+    setResultState((prev) => ({ seed: g.state.seed, view, opens: prev.opens + (view === 'replay' ? 1 : 0) }));
   const [muted, setMutedState] = useState(isMuted);
   useEffect(() => onMuteChange(setMutedState), []);
   const { state } = g;
@@ -230,7 +238,23 @@ export function GameScreen({ g, onExit }: Props) {
           </motion.div>
         )}
         {g.needsHandoff && current && <PassDeviceModal key="pass" player={current} color={state.teamColors[current.team]} onReady={g.acknowledgeHandoff} />}
-        {state.winner !== null && !g.banner && (
+        {state.winner !== null && !g.banner && resultView === 'board' && (
+          <motion.div key="show-result" className="result-fab" initial={{ y: 40, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 40, opacity: 0 }}>
+            <span>Final board · Team {state.winner + 1} won</span>
+            <button className="btn btn-sm" onClick={() => setResultView('replay')}>
+              ▶ Replay
+            </button>
+            <button className="btn btn-primary btn-sm" onClick={() => setResultView('modal')}>
+              Show result
+            </button>
+          </motion.div>
+        )}
+        {state.winner !== null && resultView === 'replay' && (
+          <motion.div key={`replay-${resultState.opens}`} className="overlay replay-overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.15 } }}>
+            <ReplayViewer state={state} onClose={() => setResultView('modal')} />
+          </motion.div>
+        )}
+        {state.winner !== null && !g.banner && resultView === 'modal' && (
           <GameOverModal
             key="over"
             winner={state.winner}
@@ -241,6 +265,23 @@ export function GameScreen({ g, onExit }: Props) {
             rematchWanted={g.rematchWanted}
             rematchVoted={g.rematchVoted}
             headToHead={g.headToHead}
+            grid={state.grid}
+            teamColors={state.teamColors}
+            moveCount={state.moves?.length ?? 0}
+            onViewBoard={() => setResultView('board')}
+            onReplay={() => setResultView('replay')}
+            onSavePicture={() => {
+              const winnerNames = state.players.filter((p) => p.team === state.winner).map((p) => p.name).join(' & ');
+              const png = renderBoardPng({
+                grid: state.grid,
+                teamColors: state.teamColors,
+                wildCells: state.wildCells,
+                sequences: state.sequences.map((s) => s.cells),
+                title: `Sequence — ${winnerNames} won`,
+                subtitle: `${state.players.map((p) => p.name).join(' vs ')} · ${state.moves?.length ?? 0} moves · ${new Date().toLocaleDateString()}`,
+              });
+              downloadDataUrl(png, `sequence-${new Date().toISOString().slice(0, 10)}.png`);
+            }}
             onRematch={g.rematch}
             onNewGame={onExit}
           />

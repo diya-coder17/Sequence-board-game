@@ -137,6 +137,15 @@ Storage: set `MONGODB_URI` (and optionally `MONGODB_DB`) to use MongoDB; without
 `MONGODB_URI`**, otherwise accounts and games are wiped on every restart. The server logs a warning at
 start-up, `/healthz` reports `"persistent": false`, and the sign-in panel shows a notice until it is set.
 
+### Challenges, replays and pictures
+
+- **Challenge a past opponent.** Signed-in players see their opponents list with an online indicator. Click
+  **Challenge**, pick colours (you are Team 1), the turn timer and the sequences to win, and send. The other
+  player gets an accept/decline prompt (60 s); on accept a private room is created and the game starts at once.
+- **After a game** the result screen shows a snapshot of the final board. **View final board** hides the result
+  so you can study the position, **Watch replay** steps through every move (play/pause, arrow keys, slider), and
+  **Save picture** downloads a PNG of the final board with the players and date.
+
 ### Jack announcements
 
 Whenever anyone plays a **two-eyed Jack** (wild) or a **one-eyed Jack** (remove), every other player gets

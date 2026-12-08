@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { OnlineSession } from '../hooks/useOnlineGame';
+import { ChallengePanel } from './ChallengePanel';
 
 type Mode = 'login' | 'register' | 'recover';
 
@@ -97,6 +98,7 @@ export function AccountPanel({ session }: { session: OnlineSession }) {
             </div>
           </div>
         )}
+        <ChallengePanel session={session} />
         {session.stats.length > 0 ? (
           <table className="record-table">
             <thead>

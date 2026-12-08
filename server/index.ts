@@ -12,6 +12,7 @@ import { IllegalMoveError, cardLabel, BOARD_LAYOUT } from '../src/engine';
 import type { ClientMessage, PublicUser, ServerMessage } from '../src/net/protocol';
 import { AuthService } from './auth';
 import { RoomManager, type Outbound, type Room } from './rooms';
+import { ChallengeManager, type PendingChallenge } from './challenges';
 import { createStore, storeIsPersistent } from './store';
 
 // SEQUENCE_PORT wins in development (Vite owns PORT there); hosts like Render set PORT in production.
@@ -76,6 +77,32 @@ const store = createStore();
 const auth = new AuthService(store);
 const manager = new RoomManager();
 const clients = new Map<string, Client>();
+const challenges = new ChallengeManager();
+
+/** All connected clients signed in as `userId`. */
+function clientsOfUser(userId: string): Client[] {
+  const out: Client[] = [];
+  for (const c of clients.values()) if (c.user?.id === userId && c.ws && c.ws.readyState === c.ws.OPEN) out.push(c);
+  return out;
+}
+function isOnline(userId: string): boolean {
+  return clientsOfUser(userId).length > 0;
+}
+/** Tell every other signed-in player that `userId` came or went. */
+function broadcastPresence(userId: string, online: boolean) {
+  for (const c of clients.values()) {
+    if (!c.user || c.user.id === userId || !c.ws || c.ws.readyState !== c.ws.OPEN) continue;
+    send(c.token, { type: 'presence', userId, online });
+  }
+}
+function sendToUser(userId: string, message: ServerMessage) {
+  for (const c of clientsOfUser(userId)) send(c.token, message);
+}
+function failChallenge(ch: PendingChallenge, status: 'declined' | 'cancelled' | 'expired' | 'unavailable', message?: string) {
+  challenges.remove(ch.id);
+  send(ch.fromToken, { type: 'challenge_status', id: ch.id, status, opponent: ch.to.username, message });
+  sendToUser(ch.to.id, { type: 'challenge_status', id: ch.id, status, opponent: ch.from.username, message });
+}
 
 function send(token: string, message: ServerMessage) {
   const ws = clients.get(token)?.ws;
@@ -196,7 +223,8 @@ function leaveCurrentRoom(client: Client) {
 
 async function sendStats(client: Client) {
   if (!client.user) return send(client.token, { type: 'stats', entries: [] });
-  send(client.token, { type: 'stats', entries: await auth.statsFor(client.user.id) });
+  const entries = (await auth.statsFor(client.user.id)).map((e) => ({ ...e, online: isOnline(e.opponentId) }));
+  send(client.token, { type: 'stats', entries });
 }
 
 /** Send whatever the client should currently be looking at (used after reconnects). */
@@ -237,6 +265,7 @@ async function handle(client: Client, msg: ClientMessage) {
       send(token, { type: 'auth', user: result.user, session: result.session, recoveryKey: result.recoveryKey });
       if (msg.type === 'recover') send(token, { type: 'notice', message: 'Password changed. Other devices were signed out.' });
       await sendStats(client);
+      if (clientsOfUser(result.user.id).length === 1) broadcastPresence(result.user.id, true);
       return;
     }
     case 'new_recovery_key': {
@@ -251,7 +280,11 @@ async function handle(client: Client, msg: ClientMessage) {
       return;
     }
     case 'logout': {
+      const outgoing = challenges.outgoingOf(token);
+      if (outgoing) failChallenge(outgoing, 'cancelled');
+      const prevUser = client.user;
       client.user = null;
+      if (prevUser && !isOnline(prevUser.id)) broadcastPresence(prevUser.id, false);
       persistClient(client);
       send(token, { type: 'auth', user: null, session: null });
       return;
@@ -333,6 +366,61 @@ async function handle(client: Client, msg: ClientMessage) {
       scheduleTurnTimer(room);
       return;
     }
+    case 'challenge': {
+      if (!client.user) throw new Error('Sign in to challenge a player.');
+      const targetClients = clientsOfUser(String(msg.toUserId));
+      const target = targetClients[0]?.user;
+      if (!target) throw new Error('That player is not online right now.');
+      if (targetClients.some((c) => manager.roomOf(c.token)?.status === 'playing')) throw new Error(`${target.username} is in a game right now.`);
+      const ch = challenges.create(token, client.user, target, msg.options ?? {});
+      send(token, { type: 'challenge_status', id: ch.id, status: 'sent', opponent: target.username });
+      const { fromToken: _omit, ...info } = ch;
+      sendToUser(target.id, { type: 'challenge_incoming', challenge: info });
+      return;
+    }
+    case 'challenge_cancel': {
+      const ch = challenges.outgoingOf(token);
+      if (ch) failChallenge(ch, 'cancelled');
+      return;
+    }
+    case 'challenge_respond': {
+      const ch = challenges.get(String(msg.id));
+      if (!ch || ch.to.id !== client.user?.id) throw new Error('That challenge is no longer available.');
+      if (!msg.accept) {
+        failChallenge(ch, 'declined');
+        return;
+      }
+      const challenger = clients.get(ch.fromToken);
+      if (!challenger?.ws || challenger.ws.readyState !== challenger.ws.OPEN) {
+        failChallenge(ch, 'unavailable', `${ch.from.username} went offline.`);
+        return;
+      }
+      challenges.remove(ch.id);
+      // Leave any finished / waiting rooms so both can be seated in a fresh one.
+      for (const c of [challenger, client]) {
+        const r = manager.roomOf(c.token);
+        if (r && r.status !== 'playing') leaveCurrentRoom(c);
+        manager.dequeue(c.token);
+      }
+      const room = manager.createRoom(
+        challenger.token,
+        challenger.name,
+        2,
+        2,
+        true,
+        `${ch.from.username} vs ${ch.to.username}`,
+        ch.options,
+        ch.from.id,
+      );
+      manager.joinRoom(token, client.name, room.code, client.user.id);
+      manager.startGame(challenger.token);
+      send(challenger.token, { type: 'challenge_status', id: ch.id, status: 'accepted', opponent: ch.to.username });
+      send(token, { type: 'challenge_status', id: ch.id, status: 'accepted', opponent: ch.from.username });
+      sync(room);
+      broadcastEvent(room, 'info', `${ch.to.username} accepted the challenge — good luck!`);
+      scheduleTurnTimer(room);
+      return;
+    }
     case 'rematch': {
       const { room, restarted } = manager.voteRematch(token);
       sync(room);
@@ -401,7 +489,15 @@ wss.on('connection', (ws) => {
         } else {
           send(client.token, { type: 'left' });
         }
-        if (client.user) await sendStats(client);
+        if (client.user) {
+          await sendStats(client);
+          if (clientsOfUser(client.user.id).length === 1) broadcastPresence(client.user.id, true);
+          // Deliver any challenge that arrived while this tab was loading.
+          for (const ch of challenges.incomingFor(client.user.id)) {
+            const { fromToken: _omit, ...info } = ch;
+            send(client.token, { type: 'challenge_incoming', challenge: info });
+          }
+        }
         return;
       }
       await handle(client, msg);
@@ -416,6 +512,9 @@ wss.on('connection', (ws) => {
     if (client.ws === ws) client.ws = null;
     else return; // superseded by a newer socket for the same player
     manager.dequeue(client.token);
+    const outgoing = challenges.outgoingOf(client.token);
+    if (outgoing) failChallenge(outgoing, 'unavailable', `${client.name} went offline.`);
+    if (client.user && !isOnline(client.user.id)) broadcastPresence(client.user.id, false);
     const room = manager.setConnected(client.token, false);
     if (room) {
       // A live game pauses automatically so nobody loses a turn while they reconnect.
@@ -426,6 +525,11 @@ wss.on('connection', (ws) => {
     }
   });
 });
+
+// Expire unanswered challenges.
+setInterval(() => {
+  for (const ch of challenges.sweep()) failChallenge(ch, 'expired');
+}, 5_000).unref();
 
 // Heartbeat: drop sockets that stopped answering pings (mobile browsers in the background, lost Wi-Fi).
 setInterval(() => {
